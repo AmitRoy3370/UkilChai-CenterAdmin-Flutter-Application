@@ -13,6 +13,7 @@ import 'AdvocatePages/AdvocateFilterPage.dart';
 import 'AdvocatePages/AdvocateHomePage.dart';
 import 'ChatRelatedPages/AllUserChatListScreen.dart';
 import 'ChatRelatedPages/user_active_service.dart';
+import 'ChatRelatedPages/chat_list_screen.dart';
 import 'GroupChat/GroupChatListScreen.dart';
 import 'HomePage.dart';
 import 'LifeCycles/LifecycleManager.dart';
@@ -141,10 +142,10 @@ class _MyHomePageState extends State<MyHomePage> {
       PostFeedPage(key: UniqueKey()),
       //AdvocateFilterPage(key: UniqueKey()),
       AdvocateHomePage(key: UniqueKey()),
-      AllUserChatListScreen(
+      ChatListScreen(
         key: UniqueKey(),
-        currentUserId: _userId,
-        currentUserName: _userName,
+        currentUserId: _userId ?? '',
+        currentUserName: _userName ?? '',
       ),
       LogIn(key: UniqueKey()),
     ];
