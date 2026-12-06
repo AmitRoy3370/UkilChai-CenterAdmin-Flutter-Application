@@ -1,22 +1,17 @@
 // notification_page.dart
-//
-// Self-contained NotificationPage — owns its own NotificationService
-// instance. Does NOT require a Provider/ChangeNotifierProvider in main.dart.
-
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'notification_service.dart';
-import 'notification_model.dart';
-import '../ProfilePage/SeeMyProfile.dart';
+import '../CaseRelatedPages/CaseDetailsPage.dart';
+import '../CaseRelatedPages/case_model.dart';
+import '../CaseRelatedPages/case_service.dart';
 import '../ChatRelatedPages/chat_screen.dart';
 import '../GroupChat/GroupChatScreen.dart';
-import '../CaseRelatedPages/case_tracking.dart';
-import '../CaseRelatedPages/CaseDetailsPage.dart';
-import '../CaseRelatedPages/case_service.dart';
-import '../CaseRelatedPages/case_model.dart';
+import '../ProfilePage/SeeMyProfile.dart';
+import 'notification_model.dart';
+import 'notification_service.dart';
 
 class NotificationPage extends StatefulWidget {
   const NotificationPage({super.key});
@@ -27,53 +22,62 @@ class NotificationPage extends StatefulWidget {
 
 class _NotificationPageState extends State<NotificationPage>
     with SingleTickerProviderStateMixin {
-  // ── Self-owned service (no Provider required) ────────────────────────────
-  final NotificationService _service = NotificationService();
-
-  late AnimationController _animationController;
-  late Animation<double> _fadeAnimation;
+  late final AnimationController _animationController;
+  late final Animation<double> _fadeAnimation;
 
   @override
   void initState() {
     super.initState();
-
-    // Animation setup
     _animationController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 500),
     );
-    _fadeAnimation = Tween<double>(begin: 0, end: 1)
-        .animate(_animationController);
+    _fadeAnimation =
+        Tween<double>(begin: 0, end: 1).animate(_animationController);
     _animationController.forward();
 
-    // Initialize the service with context and load data
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _service.setContext(context);
-      _service.loadUnreadNotifications();
-      _service.connectWebSocket();
+      if (!mounted) return;
+      final service =
+          Provider.of<NotificationService>(context, listen: false);
+      service.setContext(context);
+      // connectWebSocket() is idempotent now — if main.dart already opened
+      // it, this returns immediately without opening a second socket.
+      service.connectWebSocket().then((ok) {
+        if (!ok) service.loadUnreadNotifications();
+      });
     });
   }
 
   @override
   void dispose() {
     _animationController.dispose();
-    _service.dispose();
     super.dispose();
   }
 
-  // ── Deep-link handler (shared between trailing check icon and onTap) ─────
-  Future<void> _handleNotificationTap(NotificationModel notification) async {
-    // Mark as read
-    await _service.markAsRead(notification.id);
+  String _formatTime(DateTime timestamp) {
+    final diff = DateTime.now().difference(timestamp);
+    if (diff.inDays > 7) return '${diff.inDays ~/ 7} সপ্তাহ আগে';
+    if (diff.inDays > 0) return '${diff.inDays} দিন আগে';
+    if (diff.inHours > 0) return '${diff.inHours} ঘন্টা আগে';
+    if (diff.inMinutes > 0) return '${diff.inMinutes} মিনিট আগে';
+    return 'এখনই';
+  }
 
-    final List<String> destinations = notification.destinations;
-    final Map<String, String> params = notification.params;
+  // ─────────── ONE navigation handler used by tap AND check-button ───────────
+  Future<void> _handleNotificationTap(
+    NotificationService service,
+    NotificationModel notification,
+  ) async {
+    if (notification.isRead) return;
+    await service.markAsRead(notification.id);
 
+    final destinations = notification.destinations;
     if (destinations.isEmpty) return;
-
-    final String className = destinations.last;
-
     if (!mounted) return;
+
+    final className = destinations.last;
+    final params = notification.params;
 
     if (className == 'SeeMyProfile' || className == 'ProfilePage') {
       Navigator.push(
@@ -82,71 +86,56 @@ class _NotificationPageState extends State<NotificationPage>
       );
     } else if (className == 'CaseDetailsPage') {
       final prefs = await SharedPreferences.getInstance();
-      final String? token = prefs.getString('jwt_token');
-      final String? caseId = params["caseId"];
+      final token = prefs.getString('jwt_token');
+      final caseId = params['caseId'];
       if (token == null || caseId == null) return;
-      final CaseModel caseModel = await CaseService(token).findById(caseId);
-      final String? userId = caseModel.userId;
-      if (!mounted) return;
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => CaseDetailsPage(
-            caseModel: caseModel,
-            userId: userId,
-            onDeleted: () {
-              if (mounted) setState(() {});
-            },
+      try {
+        final CaseModel caseModel =
+            await CaseService(token).findById(caseId);
+        if (!mounted) return;
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => CaseDetailsPage(
+              caseModel: caseModel,
+              userId: caseModel.userId,
+              onDeleted: () => setState(() {}),
+            ),
           ),
-        ),
-      );
+        );
+      } catch (e) {
+        debugPrint('❌ Failed to open case: $e');
+      }
     } else if (className == 'ChatScreen') {
       Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => ChatScreen(
-            currentUser: params["currentUser"],
-            otherUser: params["otherUser"],
-            othersName: params["othersName"],
-            myName: params["myName"],
+            currentUser: params['currentUser'],
+            otherUser: params['otherUser'],
+            myName: params['myName'],
+            othersName: params['othersName'],
           ),
         ),
       );
     } else if (className == 'GroupChatScreen') {
-      final groupId = params["groupId"] ?? '';
-      final groupName = params["groupName"] ?? '';
-      final currentUserId = params["currentUserId"] ?? '';
-      final currentUserName = params["currentUserName"] ?? '';
-      const bool isAdmin = false;
+      final groupId = params['groupId'];
+      final groupName = params['groupName'];
+      final currentUserId = params['currentUserId'];
+      final currentUserName = params['currentUserName'];
+      if (groupId == null || currentUserId == null) return;
       Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => GroupChatScreen(
             groupId: groupId,
-            groupName: groupName,
+            groupName: groupName ?? 'Group',
             currentUserId: currentUserId,
-            currentUserName: currentUserName,
-            isAdmin: isAdmin,
+            currentUserName: currentUserName ?? '',
+            isAdmin: false,
           ),
         ),
       );
-    }
-  }
-
-  String _formatTime(DateTime timestamp) {
-    final now = DateTime.now();
-    final diff = now.difference(timestamp);
-
-    if (diff.inDays > 7) {
-      return '${diff.inDays ~/ 7} সপ্তাহ আগে';
-    } else if (diff.inDays > 0) {
-      return '${diff.inDays} দিন আগে';
-    } else if (diff.inHours > 0) {
-      return '${diff.inHours} ঘন্টা আগে';
-    } else if (diff.inMinutes > 0) {
-      return '${diff.inMinutes} মিনিট আগে';
-    } else {
-      return 'এখনই';
     }
   }
 
@@ -154,45 +143,40 @@ class _NotificationPageState extends State<NotificationPage>
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("নোটিফিকেশন"),
+        title: const Text('নোটিফিকেশন'),
         backgroundColor: Colors.green,
         elevation: 0,
         centerTitle: true,
         actions: [
-          // Connection status indicator (ListenableBuilder — no Provider)
-          ListenableBuilder(
-            listenable: _service,
-            builder: (context, _) {
-              return Container(
-                margin: const EdgeInsets.only(right: 16),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color:
-                            _service.isConnected ? Colors.green : Colors.red,
-                      ),
+          Consumer<NotificationService>(
+            builder: (context, service, _) => Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: service.isConnected
+                          ? Colors.lightGreenAccent
+                          : Colors.redAccent,
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _service.isConnected ? "লাইভ" : "অফলাইন",
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ),
-              );
-            },
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    service.isConnected ? 'লাইভ' : 'অফলাইন',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
-      body: ListenableBuilder(
-        listenable: _service,
-        builder: (context, _) {
-          // Loading state
-          if (_service.isLoading) {
+      body: Consumer<NotificationService>(
+        builder: (context, service, _) {
+          if (service.isLoading && service.notifications.isEmpty) {
             return const Center(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -201,37 +185,35 @@ class _NotificationPageState extends State<NotificationPage>
                     valueColor: AlwaysStoppedAnimation<Color>(Colors.green),
                   ),
                   SizedBox(height: 16),
-                  Text("নোটিফিকেশন লোড হচ্ছে..."),
+                  Text('নোটিফিকেশন লোড হচ্ছে...'),
                 ],
               ),
             );
           }
 
-          // Empty state
-          if (_service.notifications.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
+          if (service.notifications.isEmpty) {
+            return RefreshIndicator(
+              onRefresh: () => service.loadUnreadNotifications(),
+              color: Colors.green,
+              child: ListView(
                 children: [
-                  Icon(
-                    Icons.notifications_none,
-                    size: 80,
-                    color: Colors.grey[400],
-                  ),
+                  const SizedBox(height: 120),
+                  Icon(Icons.notifications_none,
+                      size: 80, color: Colors.grey[400]),
                   const SizedBox(height: 16),
-                  Text(
-                    "কোনো নোটিফিকেশন নেই",
-                    style: TextStyle(
-                      fontSize: 18,
-                      color: Colors.grey[600],
+                  Center(
+                    child: Text(
+                      'কোনো নোটিফিকেশন নেই',
+                      style:
+                          TextStyle(fontSize: 18, color: Colors.grey[600]),
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    "নতুন নোটিফিকেশন এখানে দেখাবে",
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: Colors.grey[500],
+                  Center(
+                    child: Text(
+                      'নতুন নোটিফিকেশন এখানে দেখাবে',
+                      style:
+                          TextStyle(fontSize: 14, color: Colors.grey[500]),
                     ),
                   ),
                 ],
@@ -239,16 +221,14 @@ class _NotificationPageState extends State<NotificationPage>
             );
           }
 
-          // Notification list
           return RefreshIndicator(
-            onRefresh: () => _service.loadUnreadNotifications(),
+            onRefresh: () => service.loadUnreadNotifications(),
             color: Colors.green,
             child: ListView.builder(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              itemCount: _service.notifications.length,
+              itemCount: service.notifications.length,
               itemBuilder: (context, index) {
-                final notification = _service.notifications[index];
-
+                final notification = service.notifications[index];
                 return FadeTransition(
                   opacity: _fadeAnimation,
                   child: SlideTransition(
@@ -258,7 +238,7 @@ class _NotificationPageState extends State<NotificationPage>
                     ).animate(CurvedAnimation(
                       parent: _animationController,
                       curve: Interval(
-                        index * 0.05,
+                        (index * 0.05).clamp(0.0, 1.0),
                         1.0,
                         curve: Curves.easeOut,
                       ),
@@ -268,37 +248,28 @@ class _NotificationPageState extends State<NotificationPage>
                       direction: DismissDirection.endToStart,
                       background: Container(
                         margin: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
+                            horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
                           color: Colors.red,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         alignment: Alignment.centerRight,
                         padding: const EdgeInsets.only(right: 20),
-                        child: const Icon(
-                          Icons.delete,
-                          color: Colors.white,
-                          size: 28,
-                        ),
+                        child: const Icon(Icons.delete,
+                            color: Colors.white, size: 28),
                       ),
                       onDismissed: (_) =>
-                          _service.deleteNotification(notification.id),
+                          service.deleteNotification(notification.id),
                       child: Card(
                         margin: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
+                            horizontal: 12, vertical: 4),
                         elevation: 2,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: ListTile(
                           contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
+                              horizontal: 16, vertical: 8),
                           leading: CircleAvatar(
                             backgroundColor: notification.isRead
                                 ? Colors.grey.shade200
@@ -324,9 +295,7 @@ class _NotificationPageState extends State<NotificationPage>
                             child: Text(
                               _formatTime(notification.timeStamp),
                               style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey[600],
-                              ),
+                                  fontSize: 12, color: Colors.grey[600]),
                             ),
                           ),
                           trailing: notification.isRead
@@ -343,13 +312,14 @@ class _NotificationPageState extends State<NotificationPage>
                                       size: 18,
                                     ),
                                     onPressed: () =>
-                                        _handleNotificationTap(notification),
+                                        _handleNotificationTap(
+                                            service, notification),
                                     padding: EdgeInsets.zero,
                                     constraints: const BoxConstraints(),
                                   ),
                                 ),
                           onTap: () =>
-                              _handleNotificationTap(notification),
+                              _handleNotificationTap(service, notification),
                         ),
                       ),
                     ),
